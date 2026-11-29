@@ -1,0 +1,31 @@
+/*-- scss:rules --*/
+
+// Gray border around each plot
+.quarto-figure img {
+  border: 1px solid #D0D7DE;
+  border-radius: 6px;
+  padding: 8px;
+  background-color: #FFFFFF;
+}
+
+// Smaller headings
+.quarto-title .title {
+  font-size: 2rem;
+}
+
+h1 {
+  font-size: 1.6rem;
+}
+
+h2 {
+  font-size: 1.35rem;
+}
+
+h3 {
+  font-size: 1.15rem;
+}
+
+h4 {
+  font-size: 1.05rem;
+  font-weight: 700;
+}

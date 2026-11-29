@@ -1,0 +1,843 @@
+---
+title: "Interim Analyses in Clinical Trials: O'Brien-Fleming vs. Pocock Boundaries"
+subtitle: "Boundaries, Sample Size, Stopping Behavior, and Bias in Group Sequential Designs"
+author: "Prince Agyapong"
+date: today
+format:
+  html:
+    theme: [yeti, styles.scss]
+    toc: true
+    toc-depth: 4
+    toc-location: left
+    number-sections: false
+    code-fold: true
+    code-summary: "Show Code"
+    code-tools: true
+    df-print: paged
+    smooth-scroll: true
+    link-external-icon: true
+    link-external-newwindow: true
+    fig-width: 10
+    fig-height: 6
+execute:
+  warning: false
+  message: false
+  echo: true
+editor: visual
+---
+
+```{r setup}
+#| include: false
+pacman::p_load(tidyverse, rpact, mvtnorm, gt, patchwork, scales)
+
+theme_set(
+  theme_bw(base_size = 16) +
+    theme(
+      plot.title = element_text(face = "bold", size = rel(1.1)),
+      plot.subtitle = element_text(color = "grey30", size = rel(0.85)),
+      plot.title.position = "plot",
+      axis.title = element_text(size = rel(0.95)),
+      axis.text = element_text(color = "black", size = rel(0.85)),
+      legend.position = "bottom",
+      legend.title = element_blank(),
+      legend.text = element_text(size = rel(0.85)),
+      strip.text = element_text(face = "bold", size = rel(0.95)),
+      panel.grid.minor = element_blank()
+    )
+)
+
+# Okabe-Ito colors: readable for color-blind viewers
+design_levels <- c("O'Brien-Fleming", "Pocock", "Lan-DeMets O'Brien-Fleming-type", "Lan-DeMets Pocock-type", "Fixed design")
+design_colors <- c(
+  "O'Brien-Fleming" = "#0072B2",
+  "Pocock" = "#D55E00",
+  "Lan-DeMets O'Brien-Fleming-type" = "#56B4E9",
+  "Lan-DeMets Pocock-type" = "#E69F00",
+  "Fixed design" = "grey45"
+)
+design_linetypes <- c(
+  "O'Brien-Fleming" = "solid",
+  "Pocock" = "solid",
+  "Lan-DeMets O'Brien-Fleming-type" = "dashed",
+  "Lan-DeMets Pocock-type" = "dashed",
+  "Fixed design" = "dotted"
+)
+
+scale_design <- function(limits = design_levels) {
+  list(
+    scale_color_manual(values = design_colors, limits = limits),
+    scale_fill_manual(values = design_colors, limits = limits),
+    scale_linetype_manual(values = design_linetypes, limits = limits),
+    guides(color = guide_legend(nrow = 2), fill = guide_legend(nrow = 2), linetype = guide_legend(nrow = 2))
+  )
+}
+
+fmt_pct <- \(x, digits = 1) sprintf(paste0("%.", digits, "f%%"), 100 * x)
+```
+
+# Introduction
+
+## Why Look at the Data Early?
+
+Many clinical trials run for years. Looking at the accumulating data before the trial is finished, at an interim analysis, lets an independent Data Monitoring Committee (DMC) stop the trial early if:
+
+-   the treatment is clearly working (efficacy), so patients in the control arm can be offered it sooner
+-   the treatment is clearly not working (futility), so resources and patients are not wasted
+-   there is a safety problem
+
+## The Problem: Looking More Than Once Inflates the False Positive Rate
+
+Each time we test the data at the usual 5% level, there is a 5% chance of a false positive (type I error) when the treatment does nothing. If we test several times and stop at the first "significant" result, those chances add up. The figure below shows the overall false positive rate when the same unadjusted test (\|z\| \> 1.96, two-sided) is applied at equally spaced looks.
+
+```{r fig-inflation}
+#| echo: false
+#| fig-height: 5.5
+#| fig-cap: "Overall type I error when testing at the unadjusted 5% level at every look"
+
+look_corr <- function(info_rates) {
+  outer(info_rates, info_rates, \(a, b) sqrt(pmin(a, b) / pmax(a, b)))
+}
+
+# Accurate multivariate normal probabilities: exact Miwa algorithm up to 5 looks, high-precision Genz-Bretz beyond
+mvn_prob <- function(lower, upper, info_rates) {
+  algorithm <- if (length(info_rates) <= 5) Miwa(steps = 4097) else GenzBretz(maxpts = 2e6, abseps = 1e-7, releps = 0)
+  pmvnorm(lower = lower, upper = upper, sigma = look_corr(info_rates), algorithm = algorithm)[1]
+}
+
+unadjusted_alpha <- tibble(K = 1:10) |>
+  mutate(
+    alpha = map_dbl(K, \(k) {
+      info <- seq_len(k) / k
+      if (k == 1) return(0.05)
+      1 - mvn_prob(rep(-qnorm(0.975), k), rep(qnorm(0.975), k), info)
+    })
+  )
+
+ggplot(unadjusted_alpha, aes(x = K, y = alpha)) +
+  geom_hline(yintercept = 0.05, linetype = "dashed", color = "grey40") +
+  annotate("text", x = 10, y = 0.05, label = "Intended 5%", vjust = -0.6, hjust = 1, size = 5, color = "grey30") +
+  geom_line(linewidth = 1.2, color = design_colors[["Pocock"]]) +
+  geom_point(size = 3.5, color = design_colors[["Pocock"]]) +
+  geom_text(aes(label = fmt_pct(alpha, 1)), vjust = -1, size = 4.3) +
+  scale_x_continuous(breaks = 1:10) +
+  scale_y_continuous(labels = percent_format(accuracy = 1), limits = c(0, 0.22), expand = expansion(mult = c(0, 0.02))) +
+  labs(
+    x = "Number of analyses (equally spaced)",
+    y = "Overall type I error",
+    title = "Repeated testing without adjustment inflates false positives",
+    subtitle = "Probability of at least one |z| > 1.96 when the treatment has no effect"
+  )
+```
+
+With 5 looks the false positive rate is already `r fmt_pct(unadjusted_alpha$alpha[5])`, almost three times the intended 5%. Group sequential designs fix this by using stricter critical values at each look, chosen so that the overall false positive rate stays at the intended level.
+
+## Objectives
+
+This report compares the two classical ways of setting those critical values, the O'Brien-Fleming and Pocock boundaries, together with their flexible Lan-DeMets spending function versions. For one example trial, it shows:
+
+1.  what the boundaries look like at each analysis;
+2.  how much each design increases the maximum sample size, and how much it saves on average;
+3.  how likely each design is to stop early;
+4.  how stopping early affects the estimated treatment effect;
+5.  what happens when the number or timing of analyses changes.
+
+# Methods
+
+## Group Sequential Framework
+
+The trial has K planned analyses, numbered k = 1, ..., K (here K = 3, the last one being the final analysis). At analysis k:
+
+-   Z~k~ is the test statistic (a z-score) for the treatment difference, using all data collected so far;
+-   t~k~ is the information fraction, the proportion of the planned total information available at that analysis. With a continuous endpoint, equal allocation, and complete data, this is simply the proportion of the planned sample size (t~1~ = 1/3, t~2~ = 2/3, t~3~ = 1 here);
+-   c~k~ is the critical value (the efficacy boundary). The trial stops for efficacy at the first analysis where Z~k~ exceeds c~k~;
+-   α is the overall one-sided type I error, 0.025 in this report.
+
+Because Z~1~, ..., Z~K~ share data, they are correlated, with
+
+$$\text{Corr}(Z_j, Z_k) = \sqrt{t_j / t_k}, \quad j \le k$$
+
+and the critical values are chosen so that, when there is no treatment effect,
+
+$$P(Z_1 > c_1 \text{ or } Z_2 > c_2 \text{ or } \dots \text{ or } Z_K > c_K) = \alpha.$$
+
+There are many sets of c~k~ that satisfy this; the designs below differ in how they spread α across the analyses. Each critical value can also be written as a nominal p-value, 1 − Φ(c~k~), the ordinary one-sided p-value the data must reach to stop at that analysis, where Φ is the standard normal cumulative distribution function.
+
+## Boundary Types
+
+```{r method-values}
+#| include: false
+c_of_3 <- getDesignGroupSequential(kMax = 3, alpha = 0.025, typeOfDesign = "OF")$criticalValues[3]
+c_p_3 <- getDesignGroupSequential(kMax = 3, alpha = 0.025, typeOfDesign = "P")$criticalValues[1]
+spend_check <- max(abs(
+  getDesignGroupSequential(kMax = 3, alpha = 0.025, typeOfDesign = "asOF")$alphaSpent -
+    2 * (1 - pnorm(qnorm(1 - 0.025 / 2) / sqrt((1:3) / 3)))
+))
+```
+
+### O'Brien-Fleming
+
+Critical values start very high and decrease over the trial:
+
+$$c_k = C_{OF}\sqrt{K/k} \quad \left(\text{equivalently } C_{OF}/\sqrt{t_k}\right).$$
+
+C~OF~ is a single constant that sets the overall height of the boundary; it equals the critical value at the final analysis. C~OF~ has no closed-form formula. It is found numerically by trial and error: different values are tried until the overall probability of a false positive across all K analyses equals exactly α. For 3 equally spaced analyses and α = 0.025, C~OF~ = `r sprintf("%.3f", c_of_3)`. Early stopping requires overwhelming evidence, and the final analysis is tested at nearly the unadjusted level.
+
+### Pocock
+
+The same critical value is used at every analysis:
+
+$$c_k = C_P.$$
+
+C~P~ is the common critical value. It is found the same way as C~OF~: it is the single critical value that makes the overall false positive probability across all analyses exactly α. For 3 analyses and α = 0.025, C~P~ = `r sprintf("%.3f", c_p_3)`. The trial is easier to stop early, but the final analysis is tested at a stricter level than in a fixed design.
+
+### Lan-DeMets Spending Functions
+
+The classical boundaries assume the number and timing of analyses are fixed in advance. In practice, DMC meetings rarely happen at exactly the planned information. Lan and DeMets (1983) instead specify an α-spending function α(t): the cumulative type I error that may be used by information fraction t, with α(0) = 0 and α(1) = α. At each analysis the boundary is calculated from the information actually observed, so analyses can be moved or added without losing control of the type I error. The two common choices mimic the classical boundaries:
+
+-   O'Brien-Fleming-type: $\alpha(t) = 2\left(1 - \Phi\!\left(z_{1-\alpha/2}/\sqrt{t}\right)\right)$
+-   Pocock-type: $\alpha(t) = \alpha \ln\left(1 + (e - 1)t\right)$
+
+Here t is the information fraction, Φ is the standard normal cumulative distribution function, z~1−α/2~ is the standard normal quantile Φ^−1^(1 − α/2), and e is Euler's number.
+
+#### From α spending to boundaries
+
+The spending function gives the cumulative α that may be used by each analysis, α(t~k~). The difference from the previous analysis, α(t~k~) − α(t~k−1~), is the incremental α available at analysis k. The critical value c~k~ is then chosen so that, if the drug has no effect, the chance of crossing the boundary *for the first time* at analysis k equals that increment. Finally, the critical value is converted to a nominal p-value threshold, 1 − Φ(c~k~). The classical designs work in the opposite direction: their boundaries are fixed by the formulas above, and the α they spend at each analysis follows from those boundaries.
+
+#### One-sided α convention
+
+This report uses rpact with a one-sided test (`sided = 1`, `alpha = 0.025`), and the same one-sided α = 0.025 is entered into both spending functions. The factor 2 and the α/2 inside the O'Brien-Fleming-type function are part of the function's shape, not a sign of a two-sided test: they make the function end exactly at α, because 2(1 − Φ(z~1−α/2~)) = α when t = 1. With α = 0.025 the quantile is z~0.9875~ = `r sprintf("%.3f", qnorm(1 - 0.025 / 2))`. This formula reproduces rpact's cumulative α spending exactly (largest difference `r sprintf("%.0e", spend_check)`). Some software writes the same function for a two-sided α of 0.05 and then splits it between the two sides; that convention spends more α at early analyses and gives slightly lower interim boundaries, so it is worth checking which convention a program uses before comparing results.
+
+## Example Trial
+
+A hypothetical two-arm randomized trial compares a new antihypertensive drug with placebo. The primary endpoint is the change from baseline in systolic blood pressure at 12 weeks.
+
+```{r trial-settings}
+delta <- 5
+sigma <- 12.5
+alpha <- 0.025
+power_target <- 0.90
+k_looks <- 3
+n_sim <- 50000
+```
+
+| Setting | Value |
+|------------------------------------|------------------------------------|
+| Treatment effect to detect (δ) | `r delta` mmHg greater reduction with the drug |
+| Standard deviation (σ) | `r sigma` mmHg |
+| Standardized effect size (δ/σ) | `r delta / sigma` |
+| Type I error | `r alpha` one-sided (equivalent to 0.05 two-sided for a test of benefit) |
+| Power | `r percent(power_target)` |
+| Allocation | 1:1 |
+| Analyses | `r k_looks` equally spaced (after 1/3, 2/3, and all of the data) |
+| Stopping rule | Efficacy only (no futility boundary) |
+
+## Operating Characteristics
+
+For each design the following were calculated with the `rpact` package (normal approximation):
+
+-   Critical values on the z-scale and as nominal one-sided p-values
+-   Maximum sample size, and its ratio to the fixed design (the inflation factor)
+-   Expected sample size when the drug has no effect (H~0~) and when δ = 5 mmHg (H~1~)
+-   Probability of stopping at each analysis
+-   Power across a range of true effects
+
+## Simulation
+
+Analytic results were checked by simulation. For each design and each true effect (0, 2.5, 5, and 7.5 mmHg), `r comma(n_sim)` trials were simulated. Stage-wise mean differences were generated from normal distributions with known σ, cumulative z-statistics were compared with the design's critical values, and the analysis at which each trial stopped, the sample size used, and the estimated treatment effect at stopping were recorded. Per-arm sample sizes were rounded up to a multiple of 3 so each stage had a whole number of patients.
+
+# Results
+
+## Designs
+
+```{r designs}
+design_specs <- tribble(
+  ~Design, ~type,
+  "O'Brien-Fleming", "OF",
+  "Pocock", "P",
+  "Lan-DeMets O'Brien-Fleming-type", "asOF",
+  "Lan-DeMets Pocock-type", "asP"
+)
+
+make_design <- function(type, kmax = k_looks, info_rates = NULL) {
+  if (is.null(info_rates)) info_rates <- seq_len(kmax) / kmax
+  getDesignGroupSequential(
+    kMax = kmax, alpha = alpha, beta = 1 - power_target,
+    typeOfDesign = type, informationRates = info_rates
+  )
+}
+
+designs <- design_specs |>
+  mutate(design = map(type, make_design))
+
+fixed_design <- getDesignGroupSequential(kMax = 1, alpha = alpha, beta = 1 - power_target)
+n_fixed <- getSampleSizeMeans(fixed_design, alternative = delta, stDev = sigma, normalApproximation = TRUE)$maxNumberOfSubjects
+
+boundaries <- designs |>
+  mutate(bounds = map(design, \(d) tibble(
+    Look = seq_len(d$kMax),
+    Info = d$informationRates,
+    Critical_z = d$criticalValues,
+    Nominal_p = 1 - pnorm(d$criticalValues),
+    Cum_alpha = d$alphaSpent
+  ))) |>
+  select(Design, bounds) |>
+  unnest(bounds) |>
+  mutate(Design = factor(Design, levels = design_levels))
+```
+
+### Boundaries
+
+```{r table1-boundaries}
+#| echo: false
+boundaries |>
+  group_by(Design) |>
+  mutate(
+    Analysis = sprintf("%d (%.0f%%)", Look, 100 * Info),
+    Inc_alpha = Cum_alpha - lag(Cum_alpha, default = 0)
+  ) |>
+  ungroup() |>
+  select(Design, Analysis, Critical_z, Nominal_p, Inc_alpha, Cum_alpha) |>
+  gt(groupname_col = "Design") |>
+  tab_header(
+    title = "Table 1. Efficacy Boundaries at Each Analysis",
+    subtitle = "3 equally spaced analyses, one-sided α = 0.025"
+  ) |>
+  cols_label(
+    Analysis = "Analysis (information)",
+    Critical_z = "Critical value (z)",
+    Nominal_p = "Nominal p-value threshold",
+    Inc_alpha = "Incremental α spent",
+    Cum_alpha = "Cumulative α spent"
+  ) |>
+  fmt_number(columns = Critical_z, decimals = 3) |>
+  fmt_number(columns = c(Nominal_p, Inc_alpha, Cum_alpha), decimals = 4) |>
+  cols_align(align = "center", columns = -Design) |>
+  tab_source_note(source_note = "Nominal p-value threshold = one-sided p-value needed to stop at that analysis. Incremental α spent = type I error used at that analysis alone (crossing for the first time). Cumulative α spent = sum of the incremental values up to that analysis; displayed values may differ by 0.0001 because of rounding.")
+```
+
+```{r boundary-values}
+#| include: false
+bv <- \(design, look, col) boundaries[[col]][boundaries$Design == design & boundaries$Look == look]
+```
+
+```{r fig-boundaries}
+#| echo: false
+#| fig-height: 6.5
+#| fig-cap: "Critical values (left) and cumulative α spent (right) across the trial"
+
+p_bound <- ggplot(boundaries, aes(x = Info, y = Critical_z, color = Design, linetype = Design)) +
+  geom_hline(yintercept = qnorm(1 - alpha), color = "grey40", linetype = "dotted") +
+  annotate("text", x = 0.3, y = qnorm(1 - alpha), label = "Fixed design: z = 1.96", vjust = 1.6, hjust = 0, size = 4.3, color = "grey30") +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3.5) +
+  scale_x_continuous(breaks = c(1/3, 2/3, 1), labels = c("33%", "67%", "100%"), limits = c(0.28, 1.02)) +
+  scale_y_continuous(limits = c(1.5, 4)) +
+  scale_design(design_levels[1:4]) +
+  labs(x = "Information fraction", y = "Critical value (z)", title = "Boundaries", subtitle = "z needed to stop for efficacy")
+
+spend_curves <- expand_grid(Design = design_levels[1:4], Info = seq(0.01, 1, by = 0.01)) |>
+  mutate(Cum_alpha = case_when(
+    str_detect(Design, "O'Brien") ~ 2 * (1 - pnorm(qnorm(1 - alpha / 2) / sqrt(Info))),
+    TRUE ~ alpha * log(1 + (exp(1) - 1) * Info)
+  )) |>
+  filter(str_detect(Design, "Lan-DeMets")) |>
+  mutate(Design = factor(Design, levels = design_levels))
+
+p_spend <- ggplot() +
+  geom_line(data = spend_curves, aes(x = Info, y = Cum_alpha, color = Design, linetype = Design), linewidth = 1.2) +
+  geom_point(data = boundaries, aes(x = Info, y = Cum_alpha, color = Design, linetype = Design), size = 3.5) +
+  scale_x_continuous(breaks = c(0, 1/3, 2/3, 1), labels = c("0%", "33%", "67%", "100%")) +
+  scale_y_continuous(labels = label_number(accuracy = 0.005), breaks = seq(0, 0.025, by = 0.005)) +
+  scale_design(design_levels[1:4]) +
+  labs(x = "Information fraction", y = "Cumulative α spent", title = "α spending", subtitle = "Lines = spending functions; points = α used by each design") +
+  theme(legend.position = "none")
+
+p_bound + p_spend +
+  plot_layout(guides = "collect") +
+  plot_annotation(theme = theme(legend.position = "bottom"))
+```
+
+The two families behave very differently:
+
+-   O'Brien-Fleming needs z \> `r sprintf("%.2f", bv("O'Brien-Fleming", 1, "Critical_z"))` to stop at the first analysis (one-sided p \< `r sprintf("%.4f", bv("O'Brien-Fleming", 1, "Nominal_p"))`), but at the final analysis the critical value is `r sprintf("%.2f", bv("O'Brien-Fleming", 3, "Critical_z"))`, close to the 1.96 of a fixed design. Almost all of the α is saved for the end.
+-   Pocock uses z \> `r sprintf("%.2f", bv("Pocock", 1, "Critical_z"))` at every analysis (one-sided p \< `r sprintf("%.4f", bv("Pocock", 1, "Nominal_p"))`). Stopping early is much easier, but the final analysis is held to a stricter standard than a fixed design.
+-   The Lan-DeMets versions give nearly the same boundaries as their classical counterparts when the analyses happen as planned.
+
+#### Three different quantities
+
+Table 1 reports three related but different numbers. The cumulative α spent is the total false positive probability used up to an analysis. The incremental α spent is the part used at that analysis alone. The nominal p-value threshold is the p-value needed to stop at that analysis. For O'Brien-Fleming at the final analysis these are `r sprintf("%.4f", bv("O'Brien-Fleming", 3, "Cum_alpha"))`, `r sprintf("%.4f", bv("O'Brien-Fleming", 3, "Cum_alpha") - bv("O'Brien-Fleming", 2, "Cum_alpha"))`, and `r sprintf("%.4f", bv("O'Brien-Fleming", 3, "Nominal_p"))`. The nominal threshold is larger than the incremental α because some trials that would end above the final boundary have already stopped at an earlier analysis, so they do not count toward the α spent at the final analysis.
+
+::: callout-note
+## The Pocock "final analysis problem"
+
+Under the Pocock design, a trial that reaches the final analysis with a one-sided p-value of, say, 0.015 is not significant, even though the same result would be significant in a fixed design. This is difficult to explain to clinicians and regulators, and it is one of the main reasons O'Brien-Fleming-type boundaries are preferred in confirmatory trials.
+:::
+
+## Sample Size
+
+```{r sample-size}
+power_grid <- seq(0, 9, by = 0.25)
+
+design_ss <- designs |>
+  mutate(
+    ss = map(design, \(d) getSampleSizeMeans(d, alternative = delta, stDev = sigma, normalApproximation = TRUE)),
+    n_max_exact = map_dbl(ss, \(s) s$maxNumberOfSubjects),
+    n_arm_max = 3 * ceiling(n_max_exact / 2 / 3),
+    n_max = 2 * n_arm_max,
+    en_h0 = map_dbl(ss, \(s) s$expectedNumberOfSubjectsH0),
+    en_h1 = map_dbl(ss, \(s) s$expectedNumberOfSubjectsH1),
+    inflation = n_max_exact / n_fixed
+  )
+
+n_arm_fixed <- ceiling(n_fixed / 2)
+
+ss_table <- design_ss |>
+  select(Design, n_max, inflation, en_h0, en_h1) |>
+  bind_rows(tibble(Design = "Fixed design", n_max = 2 * n_arm_fixed, inflation = 1, en_h0 = 2 * n_arm_fixed, en_h1 = 2 * n_arm_fixed)) |>
+  mutate(
+    save_h1 = if_else(Design == "Fixed design", 0, 1 - en_h1 / n_fixed),
+    Design = factor(Design, levels = design_levels)
+  ) |>
+  arrange(Design)
+```
+
+```{r table2-sample-size}
+#| echo: false
+ss_table |>
+  gt() |>
+  tab_header(
+    title = "Table 2. Sample Size by Design",
+    subtitle = sprintf("δ = %s mmHg, σ = %s mmHg, 90%% power, one-sided α = 0.025", delta, sigma)
+  ) |>
+  fmt_number(columns = n_max, decimals = 0) |>
+  fmt_number(columns = inflation, decimals = 3) |>
+  fmt_number(columns = c(en_h0, en_h1), decimals = 0) |>
+  fmt_percent(columns = save_h1, decimals = 1) |>
+  cols_label(
+    n_max = "Maximum N",
+    inflation = "Inflation factor",
+    en_h0 = "Expected N (no effect)",
+    en_h1 = "Expected N (δ = 5)",
+    save_h1 = "Saving vs. fixed (δ = 5)"
+  ) |>
+  cols_align(align = "center", columns = -Design) |>
+  tab_source_note(source_note = sprintf("Maximum N is rounded up so each arm has a multiple of 3 patients (fixed design: up to 132 per arm). Inflation factor = unrounded maximum N / unrounded fixed-design N (%.1f). Expected N values and savings are unrounded analytic values.", n_fixed))
+```
+
+```{r ss-values}
+#| include: false
+sv <- \(design, col) ss_table[[col]][ss_table$Design == design]
+```
+
+```{r fig-sample-size}
+#| echo: false
+#| fig-height: 6
+#| fig-cap: "Maximum and expected sample size by design"
+
+ss_table |>
+  select(Design, `Maximum` = n_max, `Expected, no effect` = en_h0, `Expected, δ = 5 mmHg` = en_h1) |>
+  pivot_longer(-Design, names_to = "Measure", values_to = "N") |>
+  mutate(Measure = factor(Measure, levels = c("Maximum", "Expected, no effect", "Expected, δ = 5 mmHg"))) |>
+  ggplot(aes(x = Measure, y = N, fill = Design)) +
+  geom_hline(yintercept = 2 * n_arm_fixed, linetype = "dotted", color = "grey30") +
+  geom_col(width = 0.8, position = position_dodge(width = 0.85)) +
+  geom_text(aes(label = round(N)), position = position_dodge(width = 0.85), vjust = -0.4, size = 3.8) +
+  scale_design() +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(
+    x = NULL,
+    y = "Total sample size",
+    title = "Pocock buys a lower expected N with a higher maximum N",
+    subtitle = "Dotted line = fixed-design sample size"
+  )
+```
+
+-   O'Brien-Fleming has an inflation factor of `r sprintf("%.3f", sv("O'Brien-Fleming", "inflation"))`, so before rounding it needs only `r fmt_pct(sv("O'Brien-Fleming", "inflation") - 1)` more patients than the fixed design at most. After rounding to whole patients, the maximum is `r sv("O'Brien-Fleming", "n_max")` versus `r 2 * n_arm_fixed` (`r fmt_pct(sv("O'Brien-Fleming", "n_max") / (2 * n_arm_fixed) - 1)` more), because both designs are rounded up. It saves `r fmt_pct(sv("O'Brien-Fleming", "save_h1"))` of the sample size on average when the drug works.
+-   Pocock raises the maximum sample size by `r fmt_pct(sv("Pocock", "inflation") - 1)` before rounding (`r sv("Pocock", "n_max")` patients after rounding), and in return saves `r fmt_pct(sv("Pocock", "save_h1"))` on average when the drug works.
+-   When the drug has no effect, both designs almost always run to the end, so the expected sample size is close to the maximum. Pocock is then the more expensive design: `r round(sv("Pocock", "en_h0"))` vs. `r round(sv("O'Brien-Fleming", "en_h0"))` patients on average.
+
+## When Does the Trial Stop?
+
+```{r stopping-prob}
+#| echo: false
+stop_probs <- design_ss |>
+  mutate(stop = map(ss, \(s) tibble(Look = seq_along(s$rejectPerStage[, 1]), Prob = s$rejectPerStage[, 1]))) |>
+  select(Design, stop) |>
+  unnest(stop) |>
+  group_by(Design) |>
+  mutate(Look_label = paste("Analysis", Look)) |>
+  bind_rows(
+    design_ss |>
+      transmute(Design, Look = 4L, Look_label = "Not stopped", Prob = 1 - map_dbl(ss, \(s) sum(s$rejectPerStage[, 1])))
+  ) |>
+  ungroup() |>
+  mutate(
+    Design = factor(Design, levels = design_levels),
+    Look_label = factor(Look_label, levels = c("Analysis 1", "Analysis 2", "Analysis 3", "Not stopped"))
+  )
+```
+
+```{r fig-stopping}
+#| echo: false
+#| fig-height: 5.5
+#| fig-cap: "Where trials stop when the drug works (δ = 5 mmHg)"
+
+ggplot(stop_probs, aes(y = fct_rev(Design), x = Prob, fill = fct_rev(Look_label))) +
+  geom_col(width = 0.65, color = "white") +
+  geom_text(
+    aes(label = if_else(Prob >= 0.08, fmt_pct(Prob, 0), "")),
+    position = position_stack(vjust = 0.5), size = 4.5, color = "white", fontface = "bold"
+  ) +
+  scale_fill_manual(
+    values = c("Analysis 1" = "#08306B", "Analysis 2" = "#2171B5", "Analysis 3" = "#6BAED6", "Not stopped" = "grey70"),
+    breaks = c("Analysis 1", "Analysis 2", "Analysis 3", "Not stopped")
+  ) +
+  scale_x_continuous(labels = percent, expand = expansion(mult = c(0, 0.02))) +
+  labs(
+    x = "Probability",
+    y = NULL,
+    title = "Pocock stops at the first look far more often",
+    subtitle = "Probability of crossing the efficacy boundary at each analysis; labels shown for 8% or more"
+  ) +
+  guides(fill = guide_legend(nrow = 1))
+```
+
+```{r stop-values}
+#| include: false
+sp <- \(design, look) stop_probs$Prob[stop_probs$Design == design & stop_probs$Look == look]
+```
+
+When the drug truly lowers blood pressure by 5 mmHg, the Pocock design stops at the first analysis `r fmt_pct(sp("Pocock", 1), 0)` of the time, compared with `r fmt_pct(sp("O'Brien-Fleming", 1), 0)` for O'Brien-Fleming. Most O'Brien-Fleming trials that stop early do so at the second analysis (`r fmt_pct(sp("O'Brien-Fleming", 2), 0)`).
+
+## Power Across Treatment Effects
+
+```{r power-curves}
+#| echo: false
+fixed_power <- getPowerMeans(
+  fixed_design, alternative = power_grid, stDev = sigma,
+  maxNumberOfSubjects = 2 * n_arm_fixed, normalApproximation = TRUE
+)
+
+power_curves <- design_ss |>
+  mutate(pw = map2(design, n_max, \(d, n) {
+    p <- getPowerMeans(d, alternative = power_grid, stDev = sigma, maxNumberOfSubjects = n, normalApproximation = TRUE)
+    tibble(delta = power_grid, Power = p$overallReject, EN = p$expectedNumberOfSubjects)
+  })) |>
+  select(Design, pw) |>
+  unnest(pw) |>
+  bind_rows(tibble(Design = "Fixed design", delta = power_grid, Power = fixed_power$overallReject, EN = 2 * n_arm_fixed)) |>
+  mutate(Design = factor(Design, levels = design_levels))
+```
+
+```{r fig-power}
+#| echo: false
+#| fig-height: 6.5
+#| fig-cap: "Power (left) and expected sample size (right) as the true treatment effect varies"
+
+p_power <- ggplot(power_curves, aes(x = delta, y = Power, color = Design, linetype = Design)) +
+  geom_vline(xintercept = delta, color = "grey60") +
+  geom_line(linewidth = 1.2) +
+  scale_design() +
+  scale_y_continuous(labels = percent, breaks = seq(0, 1, by = 0.2)) +
+  labs(x = "True treatment effect (mmHg)", y = "Power", title = "Power", subtitle = "Calibrated to 90% at δ = 5; curves nearly overlap")
+
+p_en <- ggplot(power_curves, aes(x = delta, y = EN, color = Design, linetype = Design)) +
+  geom_vline(xintercept = delta, color = "grey60") +
+  geom_line(linewidth = 1.2) +
+  scale_design() +
+  labs(x = "True treatment effect (mmHg)", y = "Expected total sample size", title = "Expected sample size", subtitle = "Where the designs differ")
+
+p_power + p_en +
+  plot_layout(guides = "collect") +
+  plot_annotation(theme = theme(legend.position = "bottom"))
+```
+
+All designs are calibrated to the same power, 90%, at the design effect of δ = 5 mmHg (vertical line). At other effects their power curves are very close but not identical. They differ in how many patients they use to get there: the expected sample size falls as the true effect grows, and falls fastest for Pocock. For small or null effects, Pocock is the most expensive design.
+
+## Simulation Check
+
+```{r simulation}
+simulate_design <- function(crit, n_cum, true_delta, n_sim) {
+  n_stage <- diff(c(0, n_cum))
+
+  stage_sums <- map(n_stage, \(m) m * rnorm(n_sim, true_delta, sigma * sqrt(2 / m)))
+  cum_diff <- accumulate(stage_sums, `+`) |> map2(n_cum, \(s, n) s / n)
+  z <- map2(cum_diff, n_cum, \(d, n) d / (sigma * sqrt(2 / n)))
+
+  stop_look <- reduce(
+    seq_along(crit),
+    \(s, k) if_else(is.na(s) & z[[k]] > crit[k], k, s),
+    .init = rep(NA_integer_, n_sim)
+  )
+  final_look <- coalesce(stop_look, length(crit))
+  diff_mat <- do.call(cbind, cum_diff)
+
+  tibble(
+    stop_look = stop_look,
+    rejected = !is.na(stop_look),
+    n_total = 2 * n_cum[final_look],
+    estimate = diff_mat[cbind(seq_len(n_sim), final_look)]
+  )
+}
+
+sim_inputs <- design_ss |>
+  transmute(Design, crit = map(design, \(d) d$criticalValues), n_cum = map(n_arm_max, \(n) n * seq_len(k_looks) / k_looks)) |>
+  bind_rows(tibble(Design = "Fixed design", crit = list(qnorm(1 - alpha)), n_cum = list(n_arm_fixed)))
+
+set.seed(20261126)
+
+sims <- expand_grid(sim_inputs, true_delta = c(0, 2.5, 5, 7.5)) |>
+  mutate(res = pmap(list(crit, n_cum, true_delta), \(c, n, d) simulate_design(c, n, d, n_sim))) |>
+  select(Design, true_delta, res) |>
+  unnest(res) |>
+  mutate(Design = factor(Design, levels = design_levels))
+
+sim_summary <- sims |>
+  group_by(Design, true_delta) |>
+  summarise(
+    reject = mean(rejected),
+    mean_n = mean(n_total),
+    .groups = "drop"
+  )
+```
+
+```{r table3-simulation}
+#| echo: false
+sim_summary |>
+  pivot_wider(names_from = true_delta, values_from = c(reject, mean_n), names_glue = "{.value}_{true_delta}") |>
+  select(Design, reject_0, reject_2.5, reject_5, reject_7.5, mean_n_0, mean_n_5) |>
+  gt() |>
+  tab_header(
+    title = "Table 3. Simulated Operating Characteristics",
+    subtitle = sprintf("%s simulated trials per design and scenario", comma(n_sim))
+  ) |>
+  tab_spanner(label = "Probability of declaring efficacy", columns = starts_with("reject")) |>
+  tab_spanner(label = "Average total N", columns = starts_with("mean_n")) |>
+  cols_label(
+    reject_0 = "δ = 0", reject_2.5 = "δ = 2.5", reject_5 = "δ = 5", reject_7.5 = "δ = 7.5",
+    mean_n_0 = "δ = 0", mean_n_5 = "δ = 5"
+  ) |>
+  fmt_percent(columns = starts_with("reject"), decimals = 1) |>
+  fmt_number(columns = starts_with("mean_n"), decimals = 0) |>
+  cols_align(align = "center", columns = -Design) |>
+  tab_source_note(source_note = "δ = 0 column is the simulated type I error (target 2.5% one-sided); δ = 5 column is the simulated power (target 90%).")
+```
+
+```{r sim-values}
+#| include: false
+type1_range <- sim_summary |> filter(true_delta == 0) |> pull(reject) |> range()
+power_range <- sim_summary |> filter(true_delta == 5) |> pull(reject) |> range()
+```
+
+Across designs, the simulated type I error ranged from `r fmt_pct(type1_range[1], 2)` to `r fmt_pct(type1_range[2], 2)` (target 2.5%) and the simulated power from `r fmt_pct(power_range[1])` to `r fmt_pct(power_range[2])` (target 90%). With `r comma(n_sim)` trials per scenario, the Monte Carlo standard error is about `r sprintf("%.2f", 100 * sqrt(alpha * (1 - alpha) / n_sim))` percentage points for the type I error and `r sprintf("%.2f", 100 * sqrt(power_target * (1 - power_target) / n_sim))` for power, so the simulation agrees with the analytic results.
+
+## Stopping Early Overestimates the Treatment Effect on Average
+
+A trial that stops early does so because its interim data look unusually good. Among trials that stop at an early analysis, the estimated effect is therefore too large on average, even when the design is perfectly valid. This is called conditional bias: it describes the average over trials that stopped at a given analysis. Individual trials can still underestimate the effect, especially those that stop at later analyses.
+
+```{r bias}
+#| echo: false
+bias_summary <- sims |>
+  filter(true_delta == delta, Design != "Fixed design") |>
+  mutate(Stopped_at = if_else(rejected, paste("Analysis", stop_look), "Not stopped")) |>
+  group_by(Design, Stopped_at) |>
+  summarise(n = n(), mean_est = mean(estimate), .groups = "drop") |>
+  group_by(Design) |>
+  mutate(share = n / sum(n)) |>
+  ungroup()
+
+overall_bias <- sims |>
+  filter(true_delta == delta) |>
+  group_by(Design) |>
+  summarise(mean_est = mean(estimate), .groups = "drop")
+```
+
+```{r fig-bias}
+#| echo: false
+#| fig-height: 6.5
+#| fig-cap: "Estimated treatment effect by the analysis at which the trial stopped (true δ = 5 mmHg)"
+
+sims |>
+  filter(true_delta == delta, Design %in% c("O'Brien-Fleming", "Pocock")) |>
+  mutate(Stopped_at = factor(
+    if_else(rejected, paste("Analysis", stop_look), "Not stopped"),
+    levels = c("Analysis 1", "Analysis 2", "Analysis 3", "Not stopped")
+  )) |>
+  ggplot(aes(x = Stopped_at, y = estimate, fill = Design)) +
+  geom_hline(yintercept = delta, linetype = "dashed", color = "grey20") +
+  geom_boxplot(outlier.shape = NA, alpha = 0.85, width = 0.6, position = position_dodge(width = 0.75)) +
+  annotate("text", x = 4.45, y = delta, label = "True effect", vjust = -0.5, hjust = 1, size = 4.3) +
+  stat_summary(aes(group = Design), fun = mean, geom = "point", shape = 23, size = 3.2, fill = "white", position = position_dodge(width = 0.75)) +
+  scale_design(design_levels[1:2]) +
+  coord_cartesian(ylim = c(-2, 16)) +
+  labs(
+    x = "Analysis at which the trial stopped",
+    y = "Estimated effect (mmHg)",
+    title = "Early stops come with inflated effect estimates",
+    subtitle = "Boxes show the spread of estimates; diamonds show the mean"
+  )
+```
+
+```{r bias-values}
+#| include: false
+bs <- \(design, stop) bias_summary$mean_est[bias_summary$Design == design & bias_summary$Stopped_at == stop]
+```
+
+When the true effect is 5 mmHg, O'Brien-Fleming trials that stop at the first analysis estimate the effect at `r sprintf("%.1f", bs("O'Brien-Fleming", "Analysis 1"))` mmHg on average, and Pocock trials that stop at the first analysis estimate `r sprintf("%.1f", bs("Pocock", "Analysis 1"))` mmHg. The overestimation is largest for early stops, because only trials with unusually large interim effects cross the boundary when little data is available. Trials that continue past an early look tend to underestimate the effect, so averaged over all trials the bias is small. But the trials that stop early, and are reported early, overestimate the effect on average. Methods that adjust the estimate and confidence interval for the stopping rule (for example, stage-wise ordering) should be used when reporting a trial that stopped early.
+
+## Sensitivity Analyses
+
+### Number of Analyses
+
+```{r k-sensitivity}
+#| echo: false
+k_sens <- expand_grid(design_specs, K = 2:5) |>
+  mutate(
+    chars = map2(type, K, \(t, k) getDesignCharacteristics(make_design(t, kmax = k))),
+    Inflation = map_dbl(chars, \(c) c$inflationFactor),
+    `Expected N, drug works` = map_dbl(chars, \(c) c$averageSampleNumber1),
+    `Expected N, no effect` = map_dbl(chars, \(c) c$averageSampleNumber0)
+  ) |>
+  select(Design, K, `Maximum N` = Inflation, `Expected N, drug works`, `Expected N, no effect`) |>
+  pivot_longer(-c(Design, K), names_to = "Measure", values_to = "Ratio") |>
+  mutate(
+    Design = factor(Design, levels = design_levels),
+    Measure = factor(Measure, levels = c("Maximum N", "Expected N, drug works", "Expected N, no effect"))
+  )
+```
+
+```{r fig-k-sensitivity}
+#| echo: false
+#| fig-height: 6
+#| fig-cap: "Sample size relative to a fixed design as the number of analyses increases"
+
+ggplot(k_sens, aes(x = K, y = Ratio, color = Design, linetype = Design)) +
+  geom_hline(yintercept = 1, color = "grey40", linetype = "dotted") +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  facet_wrap(~ Measure) +
+  scale_design(design_levels[1:4]) +
+  scale_x_continuous(breaks = 2:5) +
+  scale_y_continuous(labels = percent) +
+  labs(
+    x = "Number of analyses",
+    y = "Relative to fixed-design N",
+    title = "Adding analyses costs Pocock far more than O'Brien-Fleming",
+    subtitle = "Dotted line = fixed design (100%)"
+  )
+```
+
+```{r k-values}
+#| include: false
+kv <- \(design, k, measure) k_sens$Ratio[k_sens$Design == design & k_sens$K == k & k_sens$Measure == measure]
+```
+
+With 5 analyses, the maximum sample size is `r fmt_pct(kv("O'Brien-Fleming", 5, "Maximum N") - 1)` above the fixed design for O'Brien-Fleming but `r fmt_pct(kv("Pocock", 5, "Maximum N") - 1)` above it for Pocock. Adding analyses barely changes the O'Brien-Fleming design, because the early boundaries are so strict that they spend very little α.
+
+### Analyses That Do Not Happen on Schedule
+
+Suppose the DMC meetings planned at 33% and 67% of the data actually happen at 43% and 75%. The classical boundaries were calculated for the planned timing; the Lan-DeMets boundaries are recalculated from the information actually observed.
+
+```{r timing-sensitivity}
+actual_info <- c(0.43, 0.75, 1)
+
+overall_alpha <- function(crit, info) {
+  1 - mvn_prob(rep(-Inf, length(crit)), crit, info)
+}
+
+timing <- designs |>
+  mutate(
+    crit_used = map2(type, design, \(t, d) {
+      if (t %in% c("asOF", "asP")) make_design(t, info_rates = actual_info)$criticalValues else d$criticalValues
+    }),
+    alpha_actual = map_dbl(crit_used, \(c) overall_alpha(c, actual_info)),
+    Boundaries = map_chr(crit_used, \(c) paste(sprintf("%.3f", c), collapse = ", ")),
+    Approach = if_else(type %in% c("asOF", "asP"), "Recalculated at actual timing", "Fixed at planned timing")
+  ) |>
+  select(Design, Approach, Boundaries, alpha_actual)
+```
+
+```{r table4-timing}
+#| echo: false
+timing |>
+  gt() |>
+  tab_header(
+    title = "Table 4. Type I Error When Analyses Occur at 43%, 75%, and 100% Instead of 33%, 67%, and 100%",
+    subtitle = "Target one-sided α = 0.025"
+  ) |>
+  fmt_number(columns = alpha_actual, decimals = 4) |>
+  cols_label(Boundaries = "Critical values used (z)", alpha_actual = "Actual type I error") |>
+  cols_align(align = "center", columns = c(Boundaries, alpha_actual)) |>
+  tab_source_note(source_note = "Computed with full-precision critical values and exact multivariate normal integration (mvtnorm Miwa algorithm).")
+```
+
+```{r timing-values}
+#| include: false
+tv <- \(design) timing$alpha_actual[timing$Design == design]
+```
+
+Applying the planned classical boundaries at the wrong times gives a type I error of `r sprintf("%.4f", tv("O'Brien-Fleming"))` for O'Brien-Fleming and `r sprintf("%.4f", tv("Pocock"))` for Pocock, instead of 0.025. Here the error happens to fall slightly below the target, but the direction and size of the deviation depend on how the timing shifts, and adding an unplanned analysis to fixed boundaries always increases it. The Lan-DeMets designs hold the type I error at exactly 0.025 because their boundaries are recalculated from the information actually observed. This is why spending functions are the standard approach in practice.
+
+# Discussion
+
+## Which Design Is Better?
+
+Neither boundary is better in every situation. They make different trade-offs:
+
+|   | O'Brien-Fleming | Pocock |
+|------------------------|------------------------|------------------------|
+| Early stopping | Rare at the first look; needs very strong evidence | Common at the first look |
+| Final analysis | Tested near the usual 1.96 (`r sprintf("%.2f", bv("O'Brien-Fleming", 3, "Critical_z"))` here) | Tested at a stricter level (`r sprintf("%.2f", bv("Pocock", 3, "Critical_z"))` here) |
+| Maximum sample size | Almost the same as a fixed design | Noticeably larger |
+| Expected sample size, large effect | Moderate saving | Largest saving |
+| Expected sample size, no effect | Close to fixed design | Larger than fixed design |
+| Effect estimate after early stop | Overestimated on average | Overestimated on average, with more early stops |
+
+O'Brien-Fleming-type boundaries are the usual choice for confirmatory (Phase 3) trials because:
+
+1.  the final analysis keeps almost all of its α, so a trial that runs to completion is judged essentially as if there had been no interim analyses;
+2.  the maximum sample size barely increases, which keeps budgets and timelines predictable;
+3.  early stopping requires overwhelming evidence, which regulators, DMCs, and the medical community find convincing, and limits how often early estimates are badly inflated.
+
+Pocock-type boundaries can be reasonable when stopping early matters more than the final analysis: for example, when a large effect is expected and continuing to randomize patients to control is hard to justify, or in earlier-phase trials where the aim is to make a quick decision.
+
+## Why Spending Functions Are Used in Practice
+
+Analysis timing almost never goes exactly as planned. Lan-DeMets spending functions keep the shape of the chosen boundary while recalculating it from the information actually observed, so the type I error stays controlled when analyses are moved or added. In practice, the Lan-DeMets O'Brien-Fleming-type function is the most common choice for efficacy boundaries. The timing of analyses must be driven by information (for example, the number of patients with 12-week data), not by how the results look; choosing look times based on trends in the data would invalidate the type I error control.
+
+## Limitations
+
+1.  The example uses a known standard deviation and a normal approximation; in practice a t-test or an estimated variance would be used.
+2.  Only efficacy stopping was considered. Most trials also include a non-binding futility boundary, which lowers the expected sample size when the drug does not work.
+3.  Results are for a single continuous endpoint. Time-to-event endpoints use the same ideas, with information measured by the number of events.
+
+# Conclusions
+
+::: callout-important
+## Key Conclusions
+
+1.  Looking at the data repeatedly without adjustment inflates the false positive rate (`r fmt_pct(unadjusted_alpha$alpha[5])` two-sided with 5 unadjusted looks).
+2.  O'Brien-Fleming boundaries make early stopping difficult and keep the final analysis close to the usual 1.96; the maximum sample size increases by only `r fmt_pct(sv("O'Brien-Fleming", "inflation") - 1)` (before rounding) with 3 analyses.
+3.  Pocock boundaries make early stopping easier and lower the expected sample size when the drug works well, but raise the maximum sample size by `r fmt_pct(sv("Pocock", "inflation") - 1)` (before rounding) and make the final analysis stricter.
+4.  On average, trials that stop early overestimate the treatment effect (conditional bias), more so at earlier analyses.
+5.  Lan-DeMets spending functions keep the type I error controlled when analysis timing changes, which is why the O'Brien-Fleming-type spending function is the standard choice for confirmatory trials.
+:::
+
+# References
+
+-   O'Brien PC, Fleming TR. A multiple testing procedure for clinical trials. *Biometrics*. 1979;35(3):549-556.
+-   Pocock SJ. Group sequential methods in the design and analysis of clinical trials. *Biometrika*. 1977;64(2):191-199.
+-   Lan KKG, DeMets DL. Discrete sequential boundaries for clinical trials. *Biometrika*. 1983;70(3):659-663.
+-   Jennison C, Turnbull BW. *Group Sequential Methods with Applications to Clinical Trials*. Chapman & Hall/CRC; 2000.
+-   Wassmer G, Brannath W. *Group Sequential and Confirmatory Adaptive Designs in Clinical Trials*. Springer; 2016.
+
+# Code Appendix
+
+All code used to produce this report, in the order it runs.
+
+```{r code-appendix}
+#| ref-label: !expr knitr::all_labels()
+#| echo: true
+#| eval: false
+#| code-summary: "Show all code"
+```

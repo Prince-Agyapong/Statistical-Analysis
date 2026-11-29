@@ -22,4 +22,6 @@ Welcome to my portfolio of statistical analysis projects. I specialize in clinic
 
 ### [Pharmacokinetic Analysis of Theophylline](theophylline_pk_analysis.qmd)
 
+### [Interim Analyses in Clinical Trials: O'Brien-Fleming vs. Pocock Boundaries](interim_analysis_obf_pocock.qmd)
+
 ------------------------------------------------------------------------

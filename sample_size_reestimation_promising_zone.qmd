@@ -1,0 +1,680 @@
+---
+title: "Sample Size Re-estimation in Clinical Trials: The Promising Zone Design"
+author: "Prince Agyapong"
+date: today
+format:
+  html:
+    theme: [yeti, styles.scss]
+    toc: true
+    toc-depth: 4
+    toc-location: left
+    number-sections: false
+    code-fold: true
+    code-summary: "Show Code"
+    code-tools: true
+    df-print: paged
+    smooth-scroll: true
+    link-external-icon: true
+    link-external-newwindow: true
+    fig-width: 10
+    fig-height: 6
+execute:
+  warning: false
+  message: false
+  echo: true
+editor: visual
+---
+
+```{r setup}
+#| include: false
+pacman::p_load(tidyverse, gt, patchwork, scales)
+
+theme_set(
+  theme_bw(base_size = 20) +
+    theme(
+      plot.title = element_text(face = "bold", size = rel(1.1)),
+      plot.subtitle = element_text(color = "grey30", size = rel(0.85)),
+      plot.title.position = "plot",
+      axis.title = element_text(size = rel(0.95)),
+      axis.text = element_text(color = "black", size = rel(0.9)),
+      legend.position = "bottom",
+      legend.title = element_blank(),
+      legend.text = element_text(size = rel(0.9)),
+      legend.key.width = unit(2.5, "lines"),
+      panel.grid.minor = element_blank()
+    )
+)
+
+# Okabe-Ito colors: readable for color-blind viewers
+design_colors <- c(
+  "Fixed design (planned N)" = "black",
+  "Promising zone design" = "#0072B2",
+  "Fixed design (maximum N)" = "#D55E00"
+)
+design_linetypes <- c(
+  "Fixed design (planned N)" = "solid",
+  "Promising zone design" = "solid",
+  "Fixed design (maximum N)" = "dashed"
+)
+
+fmt_pct <- \(x, digits = 1) sprintf(paste0("%.", digits, "f%%"), 100 * x)
+fmt_num <- \(x, digits = 2) formatC(x, format = "f", digits = digits)
+```
+
+Imagine a trial planned to detect a 2-point difference on a symptom scale. Halfway through, the independent Data Monitoring Committee looks at the data and sees a difference of 1.5 points. That would still be a clinically useful effect, but it is smaller than planned, and with the original sample size the trial now has only about a 58% chance of ending in a significant result.
+
+Should the trial carry on as planned and hope for the best? Stop? Or enroll more patients? One popular answer is the promising zone design of Mehta and Pocock (2011), shown below with two examples: a trial with a continuous endpoint and a trial with overall survival.
+
+## The Problem With a Fixed Sample Size
+
+A sample size calculation needs an assumed treatment effect, and that assumption is often optimistic. When the true effect turns out smaller, the trial is underpowered and a treatment that works can still fail.
+
+The obvious fix is to look at the interim data and add patients if needed. The catch is that changing the sample size after seeing unblinded results can increase the false positive rate (type I error) if nothing else changes. The promising zone design gives a rule for when an increase is safe.
+
+## Where Is the Trial Heading? Conditional Power
+
+The key quantity is conditional power: the probability that the trial will succeed at the end, given what we have seen so far and assuming the effect we observed is the true effect.
+
+Suppose the trial was planned for $n_2$ patients (or events, for survival), the interim analysis happens after $n_1$, and the interim z statistic is $z_1$. If the trial ends with $n^*$ patients and uses the usual one-sided test at $z_\alpha = 1.96$, the conditional power is
+
+$$
+CP(z_1, n^*) = 1 - \Phi\left( \frac{z_\alpha\sqrt{n^*} - z_1\sqrt{n_1}}{\sqrt{n^* - n_1}} - \frac{z_1\sqrt{n^* - n_1}}{\sqrt{n_1}} \right).
+$$
+
+With $n^* = n_2$ this is the conditional power of the original plan. Adding patients ($n^* > n_2$) raises it whenever the interim result is positive.
+
+## Three Zones
+
+The promising zone design splits the possible interim results into three groups:
+
+| Zone | Conditional power at the planned size | What happens |
+|----|----|----|
+| Unfavorable | $CP \le CP_{\min}$ | Nothing. The trial continues as planned |
+| Promising | $CP_{\min} < CP \le CP_{\text{target}}$ | Add patients, up to a cap $n_{\max}$ |
+| Favorable | $CP > CP_{\text{target}}$ | Nothing. The trial is already in good shape |
+
+: The three zones {tbl-colwidths="\[20,40,40\]"}
+
+In the promising zone, the new sample size $n^*$ is the smallest value that brings the conditional power back to the target (for example 80% or 90%). If even the cap is not enough, the trial goes to the cap. The new sample size has no closed form, so it is found numerically and rounded up.
+
+Why leave the unfavorable zone alone? When the interim result is weak, reaching the target would need a huge increase, and, as shown later, increasing the sample size there is exactly what inflates the type I error.
+
+## The Lower Boundary: Keeping the Type I Error at 2.5%
+
+Chen, DeMets and Lan (2004) showed that increasing the sample size only when the conditional power is at least 50% keeps the type I error at α with the usual final test. Mehta and Pocock (2011) pushed that threshold lower using what they called the b-function:
+
+$$
+b(z_1, n^*) = \frac{1}{\sqrt{n^*}}\left[ \sqrt{\frac{n^* - n_1}{n_2 - n_1}}\left( z_\alpha\sqrt{n_2} - z_1\sqrt{n_1} \right) + z_1\sqrt{n_1} \right].
+$$
+
+Think of $b(z_1, n^*)$ as the critical value the final test would need, after the increase, to keep the same chance of a false positive as the original design. If $b(z_1, n^*) \le 1.96$, the usual critical value is already strict enough, so the increase is safe. The lower boundary $CP_{\min}$ is the smallest conditional power where this holds. In the two examples below it comes out at about 36% and 41%.
+
+## Everything Lives on the Z Scale
+
+Nothing above depends on the type of endpoint. The whole design is written in terms of $z_1$ and the amount of information: patients for a continuous or binary endpoint, events for a time-to-event endpoint. That makes it easy to reuse, and the z statistic converts to whatever effect scale clinicians prefer. With allocation fraction $r$ (the share of patients on the new treatment):
+
+| Endpoint | Information | Observed effect from $z_1$ |
+|----|----|----|
+| Continuous | Patients | $\hat\delta = z_1\,\sigma / \sqrt{n_1 r(1-r)}$ |
+| Binary | Patients | $\widehat{OR} = \exp\left( z_1 / \sqrt{n_1 r(1-r)\,\bar p(1-\bar p)} \right)$ (approximate) |
+| Time-to-event | Events | $\widehat{HR} = \exp\left( -z_1 / \sqrt{d_1 r(1-r)} \right)$ |
+
+: Converting the interim z statistic to the effect scale {tbl-colwidths="\[18,14,68\]"}
+
+Here $\sigma$ is the standard deviation, $\bar p$ the pooled response rate and $d_1$ the number of events at the interim analysis. The hazard ratio formula has a minus sign because a benefit means $HR < 1$.
+
+All the calculations come from two functions. `pz_calc()` does the math on the z scale and converts to the chosen effect scale, and `pz_plot()` draws the promising zone figure.
+
+```{r pz-functions}
+# Promising zone calculation ---------------------------------------------------------
+# Mehta & Pocock (2011). Everything is computed on the z scale; n1, n2 and n_max are
+# in information units (subjects for continuous/binary, events for survival).
+# r = allocation fraction to the experimental arm, er = events per subject (survival).
+# z1 = optional interim z values to evaluate instead of the default grid.
+pz_calc <- function(n1, n2, n_max, alpha = 0.025, ntails = 1, cp_target = 0.9,
+                    scale = c("z", "mean", "or", "hr"), r = 0.5, sigma = 1,
+                    p_bar = 0.5, er = 1, cp_min = NULL, z1 = NULL,
+                    cps = seq(0.15, 0.5, 0.001), z_step = 0.001, z_pad = 1.5,
+                    splits = 20) {
+
+  scale <- match.arg(scale)
+  if (n1 >= n2) stop("'n1' must be < 'n2'")
+  if (n2 > n_max) stop("'n2' must be <= 'n_max'")
+
+  zalph <- qnorm(1 - alpha / ntails)
+
+  cond_power <- function(z1, n_star) {
+    pnorm((zalph * sqrt(n_star) - z1 * sqrt(n1)) / sqrt(n_star - n1) -
+            z1 * sqrt(n_star - n1) / sqrt(n1), lower.tail = FALSE)
+  }
+
+  cp_to_z <- function(cp) {
+    n2t <- n2 - n1
+    (zalph * sqrt(n2) / sqrt(n2t) - qnorm(1 - cp)) / (sqrt(n1) / sqrt(n2t) + sqrt(n2t) / sqrt(n1))
+  }
+
+  # vectorized bisection for the n giving cp_target, searched over [n2, n_max]
+  n_for_target <- function(z1) {
+    lo <- rep(n2, length(z1))
+    hi <- rep(n_max, length(z1))
+    walk(seq_len(splits), \(i) {
+      mid <- (lo + hi) / 2
+      up <- cond_power(z1, mid) < cp_target
+      lo[up] <<- mid[up]
+      hi[!up] <<- mid[!up]
+    })
+    (lo + hi) / 2
+  }
+
+  adjust_n <- function(z1, cp_min) {
+    cp <- cond_power(z1, n2)
+    n_new <- if_else(cp <= cp_min | cp > cp_target, n2, n_for_target(z1))
+    ceiling(pmin(n_new, n_max))
+  }
+
+  # Mehta-Pocock b-function: critical value at n_star preserving the conditional type I error
+  b_fun <- function(z1, n_star) {
+    n_star^(-0.5) * (sqrt((n_star - n1) / (n2 - n1)) * (zalph * sqrt(n2) - z1 * sqrt(n1)) + z1 * sqrt(n1))
+  }
+
+  # cp_min overrides the b-function search (used to show what happens without it)
+  z_search <- cp_to_z(cps)
+  pzmin <- cp_min %||% min(cps[b_fun(z_search, adjust_n(z_search, cp_min = 0.05)) < zalph])
+
+  z_to_eff <- switch(scale,
+    z = \(z) z,
+    mean = \(z) z * sigma / sqrt(n1 * r * (1 - r)),
+    or = \(z) exp(z / sqrt(n1 * r * (1 - r) * p_bar * (1 - p_bar))),
+    hr = \(z) exp(-z / sqrt(n1 * r * (1 - r)))
+  )
+
+  z_lower <- cp_to_z(pzmin)
+  z_upper <- cp_to_z(cp_target)
+
+  z_eval <- z1 %||% seq(z_lower - z_pad, z_upper + z_pad, by = z_step)
+
+  dat <- tibble(z1 = z_eval) |>
+    mutate(
+      effect = z_to_eff(z1),
+      cp_orig = cond_power(z1, n2),
+      n_adj = adjust_n(z1, cp_min = pzmin),
+      cp_adj = cond_power(z1, n_adj),
+      zone = case_when(
+        cp_orig <= pzmin ~ "Unfavorable",
+        cp_orig > cp_target ~ "Favorable",
+        TRUE ~ "Promising"
+      ),
+      subjects_adj = ceiling(n_adj / er),
+      subjects_add = subjects_adj - ceiling(n2 / er)
+    )
+
+  list(
+    data = dat,
+    cutoffs = tibble(
+      bound = c("Lower", "Upper"),
+      z = c(z_lower, z_upper),
+      cp = c(pzmin, cp_target),
+      effect = z_to_eff(c(z_lower, z_upper))
+    ),
+    pzmin = pzmin,
+    settings = list(n1 = n1, n2 = n2, n_max = n_max, alpha = alpha, ntails = ntails,
+                    cp_target = cp_target, scale = scale, r = r, sigma = sigma,
+                    p_bar = p_bar, er = er)
+  )
+}
+
+
+# Promising zone plot ----------------------------------------------------------------
+pz_plot <- function(pz, title = NULL, subtitle = NULL, n_axis_max = NULL, x_breaks = waiver(),
+                    base_size = 20, base_family = "") {
+
+  dat <- pz$data |>
+    mutate(subjects_add_orig = if_else(n_adj != pz$settings$n2, 0, NA_real_))
+  cuts <- pz$cutoffs
+  scale <- pz$settings$scale
+
+  # additional subjects use the bottom third of the plot so they stay below the CP curves
+  if (is.null(n_axis_max)) n_axis_max <- max(dat$subjects_add) * 3
+
+  x_lab <- switch(scale,
+    z = "Observed Z Statistic at Interim Analysis",
+    mean = "Observed Mean Difference at Interim Analysis",
+    or = "Observed Odds Ratio at Interim Analysis",
+    hr = "Observed Hazard Ratio at Interim Analysis"
+  )
+  sym <- switch(scale, z = "Z[1]", mean = "delta", or = "OR", hr = "HR")
+
+  # L and U follow the effect scale, so for HR the upper z bound is HR^L
+  eff_bounds <- sort(cuts$effect)
+  # labels sit beside the lines, outside the zone (the left line's label to its left)
+  left_first <- scale != "hr"
+  bound_lab <- tibble(
+    x = eff_bounds,
+    y = 1.02,
+    lab = paste0(sym, "^", c("L", "U")),
+    hjust = if (left_first) c(1.25, -0.25) else c(-0.25, 1.25)
+  )
+
+  # vertical jump in CP at the lower z boundary, where the sample size first increases
+  eff_jump <- cuts$effect[1]
+  cp_jump <- approx(dat$effect, dat$cp_adj, xout = eff_jump, ties = max)$y
+
+  p <- ggplot(dat, aes(x = effect)) +
+    annotate("rect", xmin = eff_bounds[1], xmax = eff_bounds[2], ymin = -Inf, ymax = Inf,
+             fill = "#009E73", alpha = 0.12) +
+    geom_line(aes(y = cp_orig, color = "Conditional Power"), linewidth = 1.2, linetype = "dashed") +
+    annotate("segment", x = eff_jump, xend = eff_jump, y = pz$pzmin, yend = cp_jump,
+             color = "#0072B2", linewidth = 1.2) +
+    geom_line(aes(y = cp_adj, color = "Conditional Power"), linewidth = 1.8) +
+    geom_line(aes(y = subjects_add / n_axis_max, color = "Additional Subjects to Enroll"),
+              linewidth = 1.8) +
+    geom_line(aes(y = subjects_add_orig / n_axis_max, color = "Additional Subjects to Enroll"),
+              linewidth = 1.8, linetype = "dashed", na.rm = TRUE) +
+    geom_vline(xintercept = eff_bounds, color = "grey30", linetype = "dashed", linewidth = 0.8) +
+    geom_text(data = bound_lab, aes(x = x, y = y, label = lab, hjust = hjust), parse = TRUE,
+              inherit.aes = FALSE, size = base_size / 3, vjust = 0, family = base_family) +
+    scale_color_manual(values = c("Conditional Power" = "#0072B2",
+                                  "Additional Subjects to Enroll" = "#D55E00")) +
+    scale_y_continuous(
+      name = "Interim Conditional Power",
+      limits = c(0, 1.08),
+      breaks = seq(0, 1, 0.2),
+      sec.axis = sec_axis(~ . * n_axis_max, name = "Additional Subjects to Enroll")
+    ) +
+    labs(title = title, subtitle = subtitle, color = NULL) +
+    theme_bw(base_size = base_size, base_family = base_family) +
+    theme(
+      legend.position = "bottom",
+      panel.grid.major = element_line(linetype = "dashed", color = "grey80"),
+      panel.grid.minor = element_blank(),
+      plot.title = element_text(face = "bold"),
+      plot.subtitle = element_text(color = "grey30", size = rel(0.85)),
+      plot.title.position = "plot",
+      axis.text = element_text(color = "black", size = rel(0.9)),
+      axis.title.y.right = element_text(margin = margin(l = 12)),
+      axis.title.y.left = element_text(margin = margin(r = 12)),
+      legend.text = element_text(size = rel(0.9)),
+      legend.key.width = unit(2.5, "lines")
+    )
+
+  # HR improves as it gets smaller, so reverse the axis to keep benefit on the right
+  if (scale == "hr") {
+    p + scale_x_reverse(name = x_lab, breaks = x_breaks)
+  } else {
+    p + scale_x_continuous(name = x_lab, breaks = x_breaks)
+  }
+}
+```
+
+Here is what the design looks like on the z scale for a simple trial: 200 patients planned, an interim look at 100, a cap of 400, and a target conditional power of 80%.
+
+```{r z-general}
+#| include: false
+pz_z <- pz_calc(n1 = 100, n2 = 200, n_max = 400, cp_target = 0.8, scale = "z")
+z_cut <- pz_z$cutoffs
+```
+
+```{r fig-z-general}
+#| echo: false
+#| fig-height: 6.5
+#| fig-cap: "Promising zone design on the z scale (n1 = 100, n2 = 200, n_max = 400, target conditional power 80%). Dashed blue: conditional power with the original sample size. Solid blue: conditional power after the sample size increase. Orange (right axis): additional subjects to enroll. Shaded: promising zone."
+pz_plot(
+  pz_z,
+  title = "Promising zone on the z scale"
+)
+```
+
+A few things to notice:
+
+-   The promising zone runs from $z_1$ = `r fmt_num(z_cut$z[1])` (conditional power `r fmt_pct(z_cut$cp[1])`) to $z_1$ = `r fmt_num(z_cut$z[2])` (conditional power 80%)
+-   Just inside the lower boundary the sample size jumps straight to the cap, because a big increase is needed. Even then the conditional power falls a bit short of 80%
+-   Further right, fewer extra patients are needed, so the orange curve falls back to zero at the upper boundary
+-   Outside the zone nothing changes
+
+## Example 1: A Schizophrenia Trial
+
+```{r cont-design}
+#| include: false
+delta_plan <- 2
+sigma <- 7.5
+alpha <- 0.025
+z_alpha <- qnorm(1 - alpha)
+n_fixed <- 4 * (z_alpha + qnorm(0.8))^2 * sigma^2 / delta_plan^2
+n2_cont <- 442
+n1_cont <- 208
+nmax_cont <- 884
+
+pz_cont <- pz_calc(n1 = n1_cont, n2 = n2_cont, n_max = nmax_cont, cp_target = 0.8, scale = "mean", sigma = sigma)
+cont_cut <- pz_cont$cutoffs
+```
+
+This example uses the design of the schizophrenia trial described by Mehta and Pocock (2011). The endpoint is the change from baseline in a symptom score, and the trial was planned to detect a difference of 2 points (standard deviation 7.5) with 80% power at one-sided α = 0.025. That needs `r fmt_num(n_fixed, 1)` patients, rounded to `r n2_cont`. The interim analysis happens once `r n1_cont` patients have completed the primary assessment, the sponsor is willing to go up to `r nmax_cont` patients, and the target conditional power is 80%.
+
+The b-function gives $CP_{\min}$ = `r fmt_pct(pz_cont$pzmin)`. In the units clinicians care about, the promising zone covers observed differences from `r fmt_num(cont_cut$effect[1])` to `r fmt_num(cont_cut$effect[2])` points.
+
+```{r fig-cont}
+#| echo: false
+#| fig-height: 6.5
+#| fig-cap: "Promising zone design for the continuous endpoint (n1 = 208, n2 = 442, n_max = 884). Dashed blue: conditional power with the original sample size. Solid blue: conditional power after the sample size increase. Orange (right axis): additional subjects to enroll. Shaded: promising zone."
+pz_plot(
+  pz_cont,
+  title = "Promising zone for the schizophrenia trial",
+  subtitle = "Observed mean difference at the interim analysis (planned δ = 2, σ = 7.5)"
+)
+```
+
+So what would the committee actually do? A few possible interim results:
+
+```{r tbl-cont-scenarios}
+#| echo: false
+delta_hat <- c(0.8, 1.2, 1.5, 1.8, 2.2)
+
+cont_scen <- pz_calc(
+  n1 = n1_cont, n2 = n2_cont, n_max = nmax_cont, cp_target = 0.8, scale = "mean", sigma = sigma,
+  z1 = delta_hat * sqrt(n1_cont * 0.25) / sigma
+)$data
+
+cont_scen |>
+  select(effect, z1, cp_orig, zone, n_adj, cp_adj) |>
+  gt() |>
+  tab_header(title = "Interim decisions for the continuous endpoint") |>
+  cols_label(
+    effect = "Observed difference",
+    z1 = "Interim z",
+    cp_orig = "CP at N = 442",
+    zone = "Zone",
+    n_adj = "Final N",
+    cp_adj = "CP at final N"
+  ) |>
+  fmt_number(columns = c(effect, z1), decimals = 2) |>
+  fmt_percent(columns = c(cp_orig, cp_adj), decimals = 1) |>
+  cols_align(align = "center") |>
+  tab_source_note(source_note = "CP = conditional power under the observed effect. Final N is rounded up to a whole patient.")
+```
+
+Back to the opening question. An observed difference of 1.5 points gives a conditional power of `r fmt_pct(cont_scen$cp_orig[3])` with 442 patients. That is in the promising zone, so the trial goes to `r cont_scen$n_adj[3]` patients and the conditional power returns to 80%. A difference of 1.2 points is in the unfavorable zone. Even doubling the trial would not reach 80% there, so the design leaves it alone.
+
+### Does It Actually Help?
+
+Because $Z_1$ is normally distributed, power and expected sample size can be computed exactly by averaging over all possible interim results:
+
+$$
+\text{Power} = \int \phi\left(z_1 - \theta\sqrt{n_1}\right)\, P\left(Z^* > z_\alpha \mid z_1, n^*(z_1)\right) dz_1,
+\qquad
+E[N] = \int \phi\left(z_1 - \theta\sqrt{n_1}\right) n^*(z_1)\, dz_1,
+$$
+
+where $\theta = \delta\sqrt{r(1-r)}/\sigma$ is the effect per patient and $Z^*$ is the usual final test statistic. The figure compares the promising zone design with a fixed trial of 442 patients and a fixed trial of 884 patients.
+
+```{r oc-cont}
+#| include: false
+z_grid <- seq(-6, 9, by = 0.001)
+n_star_grid <- pz_calc(n1 = n1_cont, n2 = n2_cont, n_max = nmax_cont, cp_target = 0.8, z1 = z_grid)$data$n_adj
+
+oc_pz <- function(delta, n_star, n1 = n1_cont) {
+  theta <- delta * 0.5 / sigma
+  w <- dnorm(z_grid - theta * sqrt(n1)) * 0.001
+  p_reject <- pnorm((z_alpha * sqrt(n_star) - sqrt(n1) * z_grid) / sqrt(n_star - n1) - theta * sqrt(n_star - n1), lower.tail = FALSE)
+  tibble(power = sum(w * p_reject), en = sum(w * n_star))
+}
+
+power_fixed <- \(delta, n) pnorm(delta * 0.5 / sigma * sqrt(n) - z_alpha)
+
+oc_cont <- tibble(delta = seq(0, 3, by = 0.05)) |>
+  mutate(pz = map(delta, oc_pz, n_star = n_star_grid)) |>
+  unnest(pz) |>
+  mutate(
+    power_planned = power_fixed(delta, n2_cont),
+    power_max = power_fixed(delta, nmax_cont)
+  )
+
+oc_long <- bind_rows(
+  oc_cont |> transmute(delta, Design = "Fixed design (planned N)", power = power_planned, en = n2_cont),
+  oc_cont |> transmute(delta, Design = "Promising zone design", power, en),
+  oc_cont |> transmute(delta, Design = "Fixed design (maximum N)", power = power_max, en = nmax_cont)
+) |>
+  mutate(Design = factor(Design, levels = names(design_colors)))
+
+ov <- \(d, col) oc_cont[[col]][near(oc_cont$delta, d)]
+```
+
+```{r fig-oc-cont}
+#| echo: false
+#| fig-height: 7.5
+#| fig-cap: "Power (left) and expected sample size (right) as the true mean difference varies"
+p_pow <- ggplot(oc_long, aes(x = delta, y = power, color = Design, linetype = Design)) +
+  geom_line(linewidth = 1.2) +
+  scale_color_manual(values = design_colors) +
+  scale_linetype_manual(values = design_linetypes) +
+  guides(color = guide_legend(nrow = 2), linetype = guide_legend(nrow = 2)) +
+  scale_y_continuous(labels = percent_format(accuracy = 1), limits = c(0, 1)) +
+  labs(x = "True mean difference (δ)", y = "Power", title = "Power")
+
+p_en <- ggplot(oc_long, aes(x = delta, y = en, color = Design, linetype = Design)) +
+  geom_line(linewidth = 1.2) +
+  scale_color_manual(values = design_colors) +
+  scale_linetype_manual(values = design_linetypes) +
+  guides(color = guide_legend(nrow = 2), linetype = guide_legend(nrow = 2)) +
+  scale_y_continuous(limits = c(0, 950), breaks = seq(0, 900, 150)) +
+  labs(x = "True mean difference (δ)", y = "Expected sample size", title = "Expected sample size")
+
+p_pow + p_en + plot_layout(guides = "collect") + plot_annotation(theme = theme(legend.position = "bottom"))
+```
+
+```{r tbl-oc-cont}
+#| echo: false
+oc_cont |>
+  filter(near(delta, 0) | near(delta, 1) | near(delta, 1.5) | near(delta, 1.6) | near(delta, 1.8) | near(delta, 2) | near(delta, 2.5)) |>
+  select(delta, power_planned, power, power_max, en) |>
+  gt() |>
+  tab_header(title = "Operating characteristics of the continuous design") |>
+  tab_spanner(label = "Power", columns = c(power_planned, power, power_max)) |>
+  cols_label(
+    delta = "True δ",
+    power_planned = "Fixed N = 442",
+    power = "Promising zone",
+    power_max = "Fixed N = 884",
+    en = "Expected N (promising zone)"
+  ) |>
+  fmt_number(columns = delta, decimals = 1) |>
+  fmt_percent(columns = starts_with("power"), decimals = 1) |>
+  fmt_number(columns = en, decimals = 0) |>
+  cols_align(align = "center") |>
+  tab_source_note(source_note = "δ = 0 row is the type I error (target 2.5% one-sided). Values are exact numerical integrals over the interim z statistic.")
+```
+
+Two things stand out. First, when there is no effect at all, the type I error is `r fmt_pct(ov(0, "power"), 2)`, just under 2.5%, even though the final test uses the usual 1.96. Second, the power gain is small. At a true difference of 1.6 points, power goes up by `r sprintf("%.1f", 100 * (ov(1.6, "power") - ov(1.6, "power_planned")))` percentage points, from `r fmt_pct(ov(1.6, "power_planned"))` to `r fmt_pct(ov(1.6, "power"))`, with about `r round(ov(1.6, "en"))` patients on average instead of 442. The design only adds patients when the interim result lands in the promising zone, so most of the time it behaves like the original trial.
+
+### What If We Ignore the b-function?
+
+To see why the lower boundary matters, the type I error was recomputed with the lower boundary set by hand, anywhere from 1% to 50%.
+
+```{r cpmin-sens}
+#| include: false
+cpmin_sens <- tibble(cp_min = seq(0.01, 0.5, by = 0.01)) |>
+  mutate(
+    oc = map(cp_min, \(cm) {
+      n_star <- pz_calc(n1 = n1_cont, n2 = n2_cont, n_max = nmax_cont, cp_target = 0.8, cp_min = cm, z1 = z_grid)$data$n_adj
+      oc_pz(0, n_star)
+    })
+  ) |>
+  unnest(oc)
+
+first_safe <- cpmin_sens |> filter(power <= alpha) |> slice_min(cp_min, n = 1)
+```
+
+```{r fig-cpmin}
+#| echo: false
+#| fig-height: 5.5
+#| fig-cap: "Type I error of the continuous design when the lower boundary of the promising zone is chosen by hand"
+ggplot(cpmin_sens, aes(x = cp_min, y = power)) +
+  geom_hline(yintercept = alpha, linetype = "dashed", color = "grey40") +
+  geom_vline(xintercept = pz_cont$pzmin, linetype = "dotted", color = "#0072B2", linewidth = 0.9) +
+  annotate("text", x = pz_cont$pzmin, y = max(cpmin_sens$power), label = paste0("b-function CPmin = ", fmt_pct(pz_cont$pzmin)),
+           hjust = 1.05, vjust = 1, size = 6, color = "#0072B2") +
+  annotate("text", x = 0.5, y = alpha, label = "Planned 2.5%", vjust = -0.6, hjust = 1, size = 6, color = "grey30") +
+  geom_line(linewidth = 1.5, color = "#D55E00") +
+  geom_point(size = 2.8, color = "#D55E00") +
+  scale_x_continuous(labels = percent_format(accuracy = 1)) +
+  scale_y_continuous(labels = percent_format(accuracy = 0.01)) +
+  labs(
+    x = "Lower boundary of the promising zone (conditional power)",
+    y = "Type I error",
+    title = "Increasing the sample size too readily inflates the type I error",
+    subtitle = "Continuous design, final test at the usual critical value of 1.96"
+  )
+```
+
+If patients are added even when the interim conditional power is very low, the type I error goes above 2.5%, reaching `r fmt_pct(cpmin_sens$power[1], 2)` with a lower boundary of 1%. In this trial it drops back under 2.5% from a boundary of about `r fmt_pct(first_safe$cp_min, 0)`. The b-function boundary of `r fmt_pct(pz_cont$pzmin)` is more cautious than that because it protects every individual interim result, not just the average. That is the price of being able to use the usual final test without any simulation.
+
+## Example 2: An Overall Survival Trial
+
+```{r surv-design}
+#| include: false
+hr_plan <- 0.70
+d_fixed <- 4 * (z_alpha + qnorm(0.9))^2 / log(hr_plan)^2
+d2_surv <- 331
+d1_surv <- 166
+dmax_surv <- 497
+event_rate <- 0.65
+
+pz_surv <- pz_calc(n1 = d1_surv, n2 = d2_surv, n_max = dmax_surv, cp_target = 0.9, scale = "hr", er = event_rate)
+surv_cut <- pz_surv$cutoffs
+```
+
+Now an oncology trial comparing overall survival between a new treatment and control, randomized 1:1 and planned to detect a hazard ratio of 0.70 with 90% power. Schoenfeld's formula gives `r fmt_num(d_fixed, 1)` events, rounded to `r d2_surv`. For survival, information means events, so everything is counted in events:
+
+-   the interim analysis is at `r d1_surv` events (halfway)
+-   the cap is `r dmax_surv` events (1.5 times the plan)
+-   the target conditional power is 90%
+-   about `r fmt_pct(event_rate, 0)` of patients are expected to have an event, so `r d2_surv` events need about `r ceiling(d2_surv / event_rate)` patients, and extra events are turned into extra patients at the same rate
+
+The b-function gives $CP_{\min}$ = `r fmt_pct(pz_surv$pzmin)`, and the promising zone covers observed hazard ratios from `r fmt_num(surv_cut$effect[2], 3)` to `r fmt_num(surv_cut$effect[1], 3)`. The x axis is reversed so that bigger benefits (smaller hazard ratios) are on the right, the same direction as the z scale.
+
+```{r fig-surv}
+#| echo: false
+#| fig-height: 6.5
+#| fig-cap: "Promising zone design for the time-to-event endpoint (d1 = 166, d2 = 331, d_max = 497 events). Dashed blue: conditional power with the original sample size. Solid blue: conditional power after the sample size increase. Orange (right axis): additional subjects to enroll. Shaded: promising zone."
+pz_plot(
+  pz_surv,
+  title = "Promising zone for the overall survival trial",
+  subtitle = "Observed hazard ratio at the interim analysis (planned HR = 0.70)",
+  x_breaks = seq(0.5, 1.1, 0.05)
+)
+```
+
+```{r tbl-surv-scenarios}
+#| echo: false
+hr_hat <- c(0.95, 0.85, 0.80, 0.76, 0.68)
+
+surv_scen <- pz_calc(
+  n1 = d1_surv, n2 = d2_surv, n_max = dmax_surv, cp_target = 0.9, scale = "hr", er = event_rate,
+  z1 = -log(hr_hat) * sqrt(d1_surv * 0.25)
+)$data
+
+surv_scen |>
+  select(effect, z1, cp_orig, zone, n_adj, cp_adj, subjects_adj) |>
+  gt() |>
+  tab_header(title = "Interim decisions for the time-to-event endpoint") |>
+  cols_label(
+    effect = "Observed HR",
+    z1 = "Interim z",
+    cp_orig = "CP at 331 events",
+    zone = "Zone",
+    n_adj = "Final events",
+    cp_adj = "CP at final events",
+    subjects_adj = "Total patients"
+  ) |>
+  fmt_number(columns = effect, decimals = 2) |>
+  fmt_number(columns = z1, decimals = 2) |>
+  fmt_percent(columns = c(cp_orig, cp_adj), decimals = 1) |>
+  cols_align(align = "center") |>
+  tab_source_note(source_note = sprintf("CP = conditional power under the observed hazard ratio. Total patients = final events / %.2f, rounded up.", event_rate))
+```
+
+An observed hazard ratio of 0.80 gives a conditional power of `r fmt_pct(surv_scen$cp_orig[3])` with 331 events. The design goes to the cap of `r dmax_surv` events (`r surv_scen$subjects_adj[3]` patients), which brings it to `r fmt_pct(surv_scen$cp_adj[3])`. The cap stops it short of 90%. An observed hazard ratio of 0.76 needs fewer extra events, `r surv_scen$n_adj[4]` in total, to reach 90%.
+
+## Checking the Math With Simulation
+
+As a sanity check, complete trials of the schizophrenia design were simulated: draw the interim result, apply the rule, draw the rest of the data, and run the usual final test.
+
+```{r sim-cont}
+#| include: false
+set.seed(2026)
+n_sim <- 1e6
+
+sim_pz <- function(delta) {
+  theta <- delta * 0.5 / sigma
+  z1 <- rnorm(n_sim, theta * sqrt(n1_cont))
+  n_star <- pz_calc(n1 = n1_cont, n2 = n2_cont, n_max = nmax_cont, cp_target = 0.8, scale = "mean", sigma = sigma, z1 = z1)$data$n_adj
+  z2 <- rnorm(n_sim, theta * sqrt(n_star - n1_cont))
+  z_final <- (sqrt(n1_cont) * z1 + sqrt(n_star - n1_cont) * z2) / sqrt(n_star)
+  tibble(sim_reject = mean(z_final > z_alpha), sim_en = mean(n_star))
+}
+
+sim_tab <- tibble(delta = c(0, 1.6, 2)) |>
+  mutate(sim = map(delta, sim_pz)) |>
+  unnest(sim) |>
+  left_join(oc_cont |> mutate(delta = round(delta, 2)) |> select(delta, power, en), by = "delta")
+```
+
+```{r tbl-sim}
+#| echo: false
+sim_tab |>
+  select(delta, power, sim_reject, en, sim_en) |>
+  gt() |>
+  tab_header(title = sprintf("Exact versus simulated results (%s trials per scenario)", comma(n_sim))) |>
+  tab_spanner(label = "Probability of rejecting H0", columns = c(power, sim_reject)) |>
+  tab_spanner(label = "Expected sample size", columns = c(en, sim_en)) |>
+  cols_label(delta = "True δ", power = "Exact", sim_reject = "Simulated", en = "Exact", sim_en = "Simulated") |>
+  fmt_number(columns = delta, decimals = 1) |>
+  fmt_percent(columns = c(power, sim_reject), decimals = 2) |>
+  fmt_number(columns = c(en, sim_en), decimals = 1) |>
+  cols_align(align = "center") |>
+  tab_source_note(source_note = "δ = 0 row is the type I error (target 2.5% one-sided).")
+```
+
+The simulation matches the exact numbers. With `r comma(n_sim)` trials the Monte Carlo standard error is about `r sprintf("%.3f", 100 * sqrt(alpha * (1 - alpha) / n_sim))` percentage points for the type I error.
+
+## So, Should You Use It?
+
+The promising zone design is a good fit when the effect size is uncertain and the sponsor would rather start with a smaller trial and invest more only if the early results look encouraging. Its appeal is practical: the final analysis is the usual test, the extra cost is only paid when the interim results are promising, and the rule can be written in clinical terms, such as an observed hazard ratio between two values.
+
+It is not free, though:
+
+-   Jennison and Turnbull (2015) showed that a group sequential design with the same average sample size usually reaches the same power more efficiently
+-   Anyone who knows the rule and sees the sample size go up can guess roughly where the interim result fell, so the decision should stay with an independent committee and be shared as little as possible
+-   For survival endpoints, type I error control assumes the decision is based only on the interim log-rank statistic. If other data, such as progression-free survival, drive the decision, the guarantee can break down. Converting extra events into extra patients with a single event rate, as done here, is also a simplification
+-   Conditional power here assumes the observed effect is the true effect. Other choices give different zones, and only one interim analysis without early stopping is covered here
+
+## Takeaways
+
+::: callout-important
+## Key Points
+
+1.  The promising zone design adds patients only when the interim conditional power is between a lower boundary and a target.
+2.  The whole design lives on the z scale and converts directly to a mean difference, odds ratio or hazard ratio.
+3.  With the Mehta-Pocock lower boundary, the usual final test kept the type I error at `r fmt_pct(ov(0, "power"), 2)` in the schizophrenia example.
+4.  Adding patients when the interim result is weak inflates the type I error.
+5.  At 80% of the planned effect, power increases by `r sprintf("%.1f", 100 * (ov(1.6, "power") - ov(1.6, "power_planned")))` percentage points (`r fmt_pct(ov(1.6, "power"))` versus `r fmt_pct(ov(1.6, "power_planned"))`) for a small increase in average sample size.
+:::
+
+## References
+
+-   Mehta CR, Pocock SJ. Adaptive increase in sample size when interim results are promising: a practical guide with examples. *Statistics in Medicine*. 2011;30(28):3267-3284.
+-   Chen YHJ, DeMets DL, Lan KKG. Increasing the sample size when the unblinded interim result is promising. *Statistics in Medicine*. 2004;23(7):1023-1038.
+-   Cui L, Hung HMJ, Wang SJ. Modification of sample size in group sequential clinical trials. *Biometrics*. 1999;55(3):853-857.
+-   Jennison C, Turnbull BW. Adaptive sample size modification in clinical trials: start small then ask for more? *Statistics in Medicine*. 2015;34(29):3793-3810.
+-   Schoenfeld DA. Sample-size formula for the proportional-hazards regression model. *Biometrics*. 1983;39(2):499-503.
+-   U.S. Food and Drug Administration. *Adaptive Design Clinical Trials for Drugs and Biologics: Guidance for Industry*. 2019.
+
+## Code Appendix
+
+All code, in the order it runs.
+
+```{r code-appendix}
+#| ref-label: !expr knitr::all_labels()
+#| echo: true
+#| eval: false
+#| code-summary: "Show all code"
+```

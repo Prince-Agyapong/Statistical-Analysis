@@ -24,4 +24,6 @@ Welcome to my portfolio of statistical analysis projects. I specialize in clinic
 
 ### [Interim Analyses in Clinical Trials: O'Brien-Fleming vs. Pocock Boundaries](interim_analysis_obf_pocock.qmd)
 
+### [Sample Size Re-estimation in Clinical Trials: The Promising Zone Design](sample_size_reestimation_promising_zone.qmd)
+
 ------------------------------------------------------------------------
